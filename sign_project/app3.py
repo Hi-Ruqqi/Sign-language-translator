@@ -142,36 +142,62 @@ class SignVideoProcessor(VideoProcessorBase):
         return av.VideoFrame.from_ndarray(img, format="bgr24")
 
 
-ctx = webrtc_streamer(
-    key="sign-translator",
-    video_processor_factory=SignVideoProcessor,
-    rtc_configuration={"iceServers": [{"urls": ["stun:stun.l." + "google.com:19302"]}]},
-    media_stream_constraints={"video": True, "audio": False},
+if "snapshot_sentence" not in st.session_state:
+    st.session_state.snapshot_sentence = []
+
+mode = st.radio(
+    "Camera Mode:",
+    ["Snapshot Mode (Works on All Networks)", "Live Video Mode"],
+    horizontal=True,
 )
 
-col1, col2, col3 = st.columns(3)
+if mode.startswith("Snapshot"):
+    photo = st.camera_input("Show your sign and click Take Photo")
+    if photo is not None:
+        file_bytes = np.asarray(bytearray(photo.read()), dtype=np.uint8)
+        img = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
+        img = cv2.flip(img, 1)
 
-with col1:
-    if st.button("Speak Sentence") and ctx.video_processor:
-        text = " ".join(ctx.video_processor.sentence)
-        if text:
-            st.info(f"Speaking: **{text}**")
+        res = hands.process(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+        if res.multi_hand_landmarks:
+            hand = res.multi_hand_landmarks[0]
+            mp_draw.draw_landmarks(img, hand, mp_hands.HAND_CONNECTIONS)
+            guess, conf = model.predict(features(hand))
+            if conf >= CONF_MIN:
+                phrase = PHRASES.get(guess, guess)
+                st.success(f"Detected: **{guess}** ({conf*100:.0f}%) → **{phrase}**")
+                if not st.session_state.snapshot_sentence or st.session_state.snapshot_sentence[-1] != phrase:
+                    st.session_state.snapshot_sentence.append(phrase)
+            else:
+                st.warning(f"Hand seen, but confidence is low ({conf*100:.0f}%). Try again.")
+        else:
+            st.error("No hand detected. Make sure your hand is clearly visible.")
+
+        st.image(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), caption="Processed Frame", use_container_width=True)
+
+    sentence_text = " ".join(st.session_state.snapshot_sentence)
+    st.markdown(f"### Sentence: `{sentence_text}`")
+
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        if st.button("Speak Sentence") and sentence_text:
             components.html(
-                f"""
-                <script>
-                    window.speechSynthesis.cancel();
-                    const msg = new SpeechSynthesisUtterance({text!r});
-                    window.speechSynthesis.speak(msg);
-                </script>
-                """,
+                f"""<script>window.speechSynthesis.cancel(); window.speechSynthesis.speak(new SpeechSynthesisUtterance({sentence_text!r}));</script>""",
                 height=0,
             )
+    with col2:
+        if st.button("Undo Last") and st.session_state.snapshot_sentence:
+            st.session_state.snapshot_sentence.pop()
+            st.rerun()
+    with col3:
+        if st.button("Clear All"):
+            st.session_state.snapshot_sentence.clear()
+            st.rerun()
 
-with col2:
-    if st.button("Undo Last") and ctx.video_processor:
-        if ctx.video_processor.sentence:
-            ctx.video_processor.sentence.pop()
-
-with col3:
-    if st.button("Clear All") and ctx.video_processor:
-        ctx.video_processor.sentence.clear()
+else:
+    ctx = webrtc_streamer(
+        key="sign-translator",
+        video_processor_factory=SignVideoProcessor,
+        rtc_configuration={"iceServers": [{"urls": ["stun:stun.l." + "google.com:19302"]}]},
+        media_stream_constraints={"video": True, "audio": False},
+    )
