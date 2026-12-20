@@ -13,7 +13,7 @@ st.set_page_config(page_title="Sign Language Translator", layout="centered")
 st.title("Sign Language Translator")
 st.write("Show a trained sign (`HELLO`, `YES`, `NO`, `HELP`, `WATER`, `THANKS`) to the camera and hold it steady.")
 
-MODEL_FILE = "model.npz"
+MODEL_FILE = "sign_project/model.npz"
 K = 7
 CONF_MIN = 0.70
 WINDOW, MIN_VOTES, HOLD = 12, 0.75, 0.8
