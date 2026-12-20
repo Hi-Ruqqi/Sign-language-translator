@@ -32,6 +32,7 @@ html_code = f"""
       padding: 10px 18px; font-size: 15px; font-weight: bold; border: none; border-radius: 8px; cursor: pointer;
     }}
     .start-btn {{ background: #ff4b4b; color: white; }}
+    .stop-btn {{ background: #d32f2f; color: white; }}
     .speak-btn {{ background: #00c853; color: white; }}
     .undo-btn {{ background: #444; color: white; }}
     .clear-btn {{ background: #222; color: white; border: 1px solid #555; }}
@@ -46,6 +47,7 @@ html_code = f"""
   <div id="status">Loading AI hand tracker...</div>
   <div class="controls">
     <button class="start-btn" onclick="startCam()">Start Camera</button>
+    <button class="stop-btn" onclick="stopCam()">Stop Camera</button>
     <button class="speak-btn" onclick="speakSentence()">Speak Sentence</button>
     <button class="undo-btn" onclick="undoLast()">Undo Last</button>
     <button class="clear-btn" onclick="clearAll()">Clear All</button>
@@ -174,6 +176,7 @@ async function setupMediaPipe() {{
       minTrackingConfidence: 0.6
     }});
     hands.onResults((results) => {{
+      if (!running) return;
       ctx.save();
       ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
       ctx.translate(canvasEl.width, 0);
@@ -244,6 +247,16 @@ async function startCam() {{
   }} catch (err) {{
     document.getElementById("status").innerText = "Camera error: " + err.name + " - " + err.message;
   }}
+}}
+
+function stopCam() {{
+  running = false;
+  if (videoEl.srcObject) {{
+    videoEl.srcObject.getTracks().forEach(track => track.stop());
+    videoEl.srcObject = null;
+  }}
+  ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+  document.getElementById("status").innerText = "Camera stopped";
 }}
 
 function speakSentence() {{
