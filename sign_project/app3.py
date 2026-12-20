@@ -46,8 +46,7 @@ html_code = f"""
   </div>
   <div id="status">Loading AI hand tracker...</div>
   <div class="controls">
-    <button class="start-btn" onclick="startCam()">Start Camera</button>
-    <button class="stop-btn" onclick="stopCam()">Stop Camera</button>
+    <button id="camToggleBtn" class="start-btn" onclick="toggleCam()">Start Camera</button>
     <button class="speak-btn" onclick="speakSentence()">Speak Sentence</button>
     <button class="undo-btn" onclick="undoLast()">Undo Last</button>
     <button class="clear-btn" onclick="clearAll()">Clear All</button>
@@ -161,6 +160,7 @@ function smoothLabel(label) {{
 const videoEl = document.getElementById("input_video");
 const canvasEl = document.getElementById("output_canvas");
 const ctx = canvasEl.getContext("2d");
+const toggleBtn = document.getElementById("camToggleBtn");
 
 async function setupMediaPipe() {{
   try {{
@@ -227,6 +227,14 @@ async function processLoop() {{
   requestAnimationFrame(processLoop);
 }}
 
+function toggleCam() {{
+  if (running) {{
+    stopCam();
+  }} else {{
+    startCam();
+  }}
+}}
+
 async function startCam() {{
   if (running) return;
   if (!hands) {{
@@ -242,6 +250,8 @@ async function startCam() {{
     videoEl.srcObject = stream;
     await videoEl.play();
     running = true;
+    toggleBtn.innerText = "Stop Camera";
+    toggleBtn.className = "stop-btn";
     document.getElementById("status").innerText = "Live camera active";
     processLoop();
   }} catch (err) {{
@@ -256,6 +266,8 @@ function stopCam() {{
     videoEl.srcObject = null;
   }}
   ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+  toggleBtn.innerText = "Start Camera";
+  toggleBtn.className = "start-btn";
   document.getElementById("status").innerText = "Camera stopped";
 }}
 
