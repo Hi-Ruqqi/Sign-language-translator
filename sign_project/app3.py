@@ -1,178 +1,236 @@
-import time
-from collections import Counter, deque
-
-import av
-import cv2
-import mediapipe as mp
+import json
 import numpy as np
 import streamlit as st
 import streamlit.components.v1 as components
-from streamlit_webrtc import VideoProcessorBase, webrtc_streamer
 
 st.set_page_config(page_title="Sign Language Translator", layout="centered")
 st.title("Sign Language Translator")
-st.write("Show a trained sign (`HELLO`, `YES`, `NO`, `HELP`, `WATER`, `THANKS`) to the camera and hold it steady.")
+st.write("Click **Start Camera**, show a trained sign (`HELLO`, `YES`, `NO`, `HELP`, `WATER`, `THANKS`), and hold it steady.")
 
 MODEL_FILE = "sign_project/model.npz"
-K = 7
-CONF_MIN = 0.70
-WINDOW, MIN_VOTES, HOLD = 12, 0.75, 0.8
 
-PHRASES = {
-    "HELLO": "Hello",
-    "YES": "Yes",
-    "NO": "No",
-    "HELP": "I need help",
-    "WATER": "I need water",
-    "THANKS": "Thank you",
-}
-
-mp_hands = mp.solutions.hands
-mp_draw = mp.solutions.drawing_utils
-
-
-def features(hand):
-    """21 landmarks -> 63 numbers that ignore hand position and size."""
-    pts = np.array([[p.x, p.y, p.z] for p in hand.landmark], dtype=np.float32)
-    pts -= pts[0]
-    scale = np.linalg.norm(pts[9])
-    if scale > 1e-6:
-        pts /= scale
-    return pts.flatten()
-
-
-class Model:
-    """Nearest-neighbour recogniser: the K most similar recorded samples vote."""
-
-    def __init__(self, X, y, k=K):
-        self.X, self.y, self.k = X, y, min(k, len(X) - 1)
-
-    def predict(self, f):
-        d = np.linalg.norm(self.X - f, axis=1)
-        idx = np.argpartition(d, self.k)[: self.k]
-        label, n = Counter(self.y[idx].tolist()).most_common(1)[0]
-        return str(label), n / self.k
-
-
-class Smoother:
-    """Turns noisy per-frame predictions into accepted signs."""
-
-    def __init__(self):
-        self.hist = deque(maxlen=WINDOW)
-        self.candidate, self.since, self.last = None, 0.0, None
-
-    def update(self, label):
-        self.hist.append(label)
-        top, n = Counter(self.hist).most_common(1)[0]
-        if top is None:
-            self.candidate, self.last = None, None
-            return None
-        if n < MIN_VOTES * WINDOW:
-            self.candidate = None
-            return None
-        if top != self.candidate:
-            self.candidate, self.since = top, time.time()
-            return None
-        if top != self.last and time.time() - self.since >= HOLD:
-            self.last = top
-            return top
-        return None
-
-
-@st.cache_resource
-def load_resources():
+@st.cache_data
+def load_model_json():
     data = np.load(MODEL_FILE)
-    model = Model(data["X"], data["y"])
-    hands = mp_hands.Hands(
-        max_num_hands=1,
-        min_detection_confidence=0.6,
-        min_tracking_confidence=0.6,
-    )
-    return model, hands
+    X = np.round(data["X"], 5).tolist()
+    y = [str(label) for label in data["y"].tolist()]
+    return json.dumps({"X": X, "y": y})
 
+model_json = load_model_json()
 
-model, hands = load_resources()
+html_code = f"""
+<!DOCTYPE html>
+<html>
+<head>
+  <script src="https://jsdelivr.net" crossorigin="anonymous"></script>
+  <script src="https://jsdelivr.net" crossorigin="anonymous"></script>
+  <script src="https://jsdelivr.net" crossorigin="anonymous"></script>
+  <style>
+    body {{ font-family: sans-serif; color: white; background: transparent; text-align: center; margin: 0; }}
+    .video-box {{ position: relative; display: inline-block; width: 100%; max-width: 640px; border-radius: 12px; overflow: hidden; background: #111; }}
+    video {{ display: none; }}
+    canvas {{ width: 100%; height: auto; display: block; }}
+    .controls {{ margin-top: 12px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }}
+    button {{
+      padding: 10px 18px; font-size: 15px; font-weight: bold; border: none; border-radius: 8px; cursor: pointer;
+    }}
+    .start-btn {{ background: #ff4b4b; color: white; }}
+    .speak-btn {{ background: #00c853; color: white; }}
+    .undo-btn {{ background: #444; color: white; }}
+    .clear-btn {{ background: #222; color: white; border: 1px solid #555; }}
+    #status {{ margin-top: 8px; font-size: 14px; color: #aaa; }}
+  </style>
+</head>
+<body>
+  <div class="video-box">
+    <video id="input_video" playsinline></video>
+    <canvas id="output_canvas" width="640" height="480"></canvas>
+  </div>
+  <div id="status">Click "Start Camera" to begin</div>
+  <div class="controls">
+    <button class="start-btn" onclick="startCam()">Start Camera</button>
+    <button class="speak-btn" onclick="speakSentence()">Speak Sentence</button>
+    <button class="undo-btn" onclick="undoLast()">Undo Last</button>
+    <button class="clear-btn" onclick="clearAll()">Clear All</button>
+  </div>
 
+<script>
+const MODEL = {model_json};
+const K = Math.min(7, MODEL.X.length - 1);
+const CONF_MIN = 0.70;
+const WINDOW = 12, MIN_VOTES = 0.75, HOLD_MS = 800;
 
-class SignVideoProcessor(VideoProcessorBase):
-    def __init__(self):
-        self.smoother = Smoother()
-        self.sentence = []
+const PHRASES = {{
+  HELLO: "Hello",
+  YES: "Yes",
+  NO: "No",
+  HELP: "I need help",
+  WATER: "I need water",
+  THANKS: "Thank you"
+}};
 
-    def recv(self, frame):
-        img = frame.to_ndarray(format="bgr24")
-        img = cv2.flip(img, 1)
+let sentence = [];
+let hist = [];
+let candidate = null, since = 0, lastAccepted = null;
+let cameraStarted = false;
 
-        res = hands.process(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
-        label = None
+function extractFeatures(landmarks) {{
+  const wx = landmarks[0].x, wy = landmarks[0].y, wz = landmarks[0].z;
+  const pts = landmarks.map(p => [p.x - wx, p.y - wy, p.z - wz]);
+  const scale = Math.hypot(pts[9][0], pts[9][1], pts[9][2]);
+  const flat = [];
+  for (let i = 0; i < 21; i++) {{
+    flat.push(scale > 1e-6 ? pts[i][0] / scale : pts[i][0]);
+    flat.push(scale > 1e-6 ? pts[i][1] / scale : pts[i][1]);
+    flat.push(scale > 1e-6 ? pts[i][2] / scale : pts[i][2]);
+  }}
+  return flat;
+}}
 
-        if res.multi_hand_landmarks:
-            hand = res.multi_hand_landmarks[0]
-            mp_draw.draw_landmarks(img, hand, mp_hands.HAND_CONNECTIONS)
-            guess, conf = model.predict(features(hand))
-            if conf >= CONF_MIN:
-                label = guess
+function predictSign(feat) {{
+  const dists = MODEL.X.map((row, idx) => {{
+    let sum = 0;
+    for (let j = 0; j < 63; j++) {{
+      const diff = row[j] - feat[j];
+      sum += diff * diff;
+    }}
+    return {{ d: sum, label: MODEL.y[idx] }};
+  }});
+  dists.sort((a, b) => a.d - b.d);
+  const counts = {{}};
+  let bestLabel = null, bestCount = 0;
+  for (let i = 0; i < K; i++) {{
+    const lbl = dists[i].label;
+    counts[lbl] = (counts[lbl] || 0) + 1;
+    if (counts[lbl] > bestCount) {{
+      bestCount = counts[lbl];
+      bestLabel = lbl;
+    }}
+  }}
+  return {{ label: bestLabel, conf: bestCount / K }};
+}}
 
-        accepted = self.smoother.update(label)
-        if accepted:
-            phrase = PHRASES.get(accepted, accepted)
-            self.sentence.append(phrase)
+function smoothLabel(label) {{
+  hist.push(label);
+  if (hist.length > WINDOW) hist.shift();
+  const counts = {{}};
+  let top = null, topCount = 0;
+  for (const item of hist) {{
+    const key = item === null ? "__NONE__" : item;
+    counts[key] = (counts[key] || 0) + 1;
+    if (counts[key] > topCount) {{
+      topCount = counts[key];
+      top = item;
+    }}
+  }}
+  if (top === null) {{
+    candidate = null;
+    lastAccepted = null;
+    return null;
+  }}
+  if (topCount < MIN_VOTES * WINDOW) {{
+    candidate = null;
+    return null;
+  }}
+  const now = performance.now();
+  if (top !== candidate) {{
+    candidate = top;
+    since = now;
+    return null;
+  }}
+  if (top !== lastAccepted && (now - since) >= HOLD_MS) {{
+    lastAccepted = top;
+    return top;
+  }}
+  return null;
+}}
 
-        h, w = img.shape[:2]
-        cv2.rectangle(img, (0, h - 60), (w, h), (0, 0, 0), -1)
-        cv2.putText(
-            img,
-            " ".join(self.sentence)[-45:],
-            (10, h - 20),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.9,
-            (255, 255, 255),
-            2,
-        )
-        cv2.putText(
-            img,
-            f"seeing: {label}",
-            (10, 30),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.8,
-            (0, 255, 0),
-            2,
-        )
+const videoEl = document.getElementById("input_video");
+const canvasEl = document.getElementById("output_canvas");
+const ctx = canvasEl.getContext("2d");
 
-        return av.VideoFrame.from_ndarray(img, format="bgr24")
+const hands = new Hands({{
+  locateFile: (file) => `https://jsdelivr.net{{file}}`
+}});
+hands.setOptions({{
+  maxNumHands: 1,
+  modelComplexity: 1,
+  minDetectionConfidence: 0.6,
+  minTrackingConfidence: 0.6
+}});
 
+hands.onResults((results) => {{
+  ctx.save();
+  ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+  ctx.translate(canvasEl.width, 0);
+  ctx.scale(-1, 1);
+  ctx.drawImage(results.image, 0, 0, canvasEl.width, canvasEl.height);
 
-ctx = webrtc_streamer(
-    key="sign-translator",
-    video_processor_factory=SignVideoProcessor,
-    rtc_configuration={"iceServers": [{"urls": ["stun:stun.l." + "google.com:19302"]}]},
-    media_stream_constraints={"video": True, "audio": False},
-)
+  let detected = null;
+  if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {{
+    const hand = results.multiHandLandmarks[0];
+    drawConnectors(ctx, hand, HAND_CONNECTIONS, {{ color: "#00FF00", lineWidth: 3 }});
+    drawLandmarks(ctx, hand, {{ color: "#FF0000", lineWidth: 1, radius: 4 }});
+    const res = predictSign(extractFeatures(hand));
+    if (res.conf >= CONF_MIN) detected = res.label;
+  }}
+  ctx.restore();
 
-col1, col2, col3 = st.columns(3)
+  const accepted = smoothLabel(detected);
+  if (accepted) {{
+    const phrase = PHRASES[accepted] || accepted;
+    sentence.push(phrase);
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(new SpeechSynthesisUtterance(phrase));
+  }}
 
-with col1:
-    if st.button("Speak Sentence") and ctx.video_processor:
-        text = " ".join(ctx.video_processor.sentence)
-        if text:
-            st.info(f"Speaking: **{text}**")
-            components.html(
-                f"""
-                <script>
-                    window.speechSynthesis.cancel();
-                    const msg = new SpeechSynthesisUtterance({text!r});
-                    window.speechSynthesis.speak(msg);
-                </script>
-                """,
-                height=0,
-            )
+  ctx.fillStyle = "rgba(0, 0, 0, 0.75)";
+  ctx.fillRect(0, canvasEl.height - 55, canvasEl.width, 55);
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = "bold 24px sans-serif";
+  ctx.fillText(sentence.join(" ").slice(-42), 15, canvasEl.height - 18);
 
-with col2:
-    if st.button("Undo Last") and ctx.video_processor:
-        if ctx.video_processor.sentence:
-            ctx.video_processor.sentence.pop()
+  ctx.fillStyle = "#00FF00";
+  ctx.font = "bold 22px sans-serif";
+  ctx.fillText("seeing: " + (detected || "None"), 15, 35);
+}});
 
-with col3:
-    if st.button("Clear All") and ctx.video_processor:
-        ctx.video_processor.sentence.clear()
-       
+function startCam() {{
+  if (cameraStarted) return;
+  cameraStarted = true;
+  document.getElementById("status").innerText = "Starting webcam...";
+  const camera = new Camera(videoEl, {{
+    onFrame: async () => {{
+      await hands.send({{ image: videoEl }});
+    }},
+    width: 640,
+    height: 480
+  }});
+  camera.start().then(() => {{
+    document.getElementById("status").innerText = "Live camera active";
+  }}).catch((err) => {{
+    cameraStarted = false;
+    document.getElementById("status").innerText = "Camera error: " + err.message;
+  }});
+}}
+
+function speakSentence() {{
+  const text = sentence.join(" ");
+  if (!text) return;
+  window.speechSynthesis.cancel();
+  window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+}}
+
+function undoLast() {{
+  sentence.pop();
+}}
+
+function clearAll() {{
+  sentence = [];
+}}
+</script>
+</body>
+</html>
+"""
+
+components.html(html_code, height=620)
