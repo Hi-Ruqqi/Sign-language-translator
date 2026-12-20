@@ -1,13 +1,25 @@
+import base64
+import io
 import json
 import numpy as np
 import streamlit as st
 import streamlit.components.v1 as components
+from gtts import gTTS
 
 st.set_page_config(page_title="Sign Language Translator", layout="centered")
 st.title("Sign Language Translator")
 st.write("Click **Start Camera**, show a trained sign (`HELLO`, `YES`, `NO`, `HELP`, `WATER`, `THANKS`), and hold it steady.")
 
 MODEL_FILE = "sign_project/model.npz"
+
+PHRASES = {
+    "HELLO": "Hello",
+    "YES": "Yes",
+    "NO": "No",
+    "HELP": "I need help",
+    "WATER": "I need water",
+    "THANKS": "Thank you",
+}
 
 @st.cache_data
 def load_model_json():
@@ -16,7 +28,17 @@ def load_model_json():
     y = [str(label) for label in data["y"].tolist()]
     return json.dumps({"X": X, "y": y})
 
+@st.cache_data
+def make_audio_clips():
+    clips = {}
+    for phrase in PHRASES.values():
+        mp3_fp = io.BytesIO()
+        gTTS(text=phrase, lang="en").write_to_fp(mp3_fp)
+        clips[phrase] = "data:audio/mp3;base64," + base64.b64encode(mp3_fp.getvalue()).decode()
+    return json.dumps(clips)
+
 model_json = load_model_json()
+audio_json = make_audio_clips()
 
 html_code = f"""
 <!DOCTYPE html>
@@ -51,6 +73,7 @@ html_code = f"""
     <button class="undo-btn" onclick="undoLast()">Undo Last</button>
     <button class="clear-btn" onclick="clearAll()">Clear All</button>
   </div>
+  <audio id="player"></audio>
 
 <script>
 const CDN_BASE = "https://cdn." + "jsdelivr.net/npm/@mediapipe";
@@ -67,24 +90,36 @@ function loadScript(src) {{
 }}
 
 const MODEL = {model_json};
+const AUDIO_CLIPS = {audio_json};
 const K = Math.min(7, MODEL.X.length - 1);
 const CONF_MIN = 0.70;
 const WINDOW = 12, MIN_VOTES = 0.75, HOLD_MS = 800;
 
-const PHRASES = {{
-  HELLO: "Hello",
-  YES: "Yes",
-  NO: "No",
-  HELP: "I need help",
-  WATER: "I need water",
-  THANKS: "Thank you"
-}};
+const PHRASES = {json.dumps(PHRASES)};
 
 let sentence = [];
 let hist = [];
 let candidate = null, since = 0, lastAccepted = null;
 let running = false;
 let hands = null;
+const player = document.getElementById("player");
+
+function playQueue(phrases) {{
+  if (!phrases || phrases.length === 0) return;
+  let i = 0;
+  function playNext() {{
+    if (i >= phrases.length) return;
+    const src = AUDIO_CLIPS[phrases[i]];
+    i++;
+    if (!src) {{ playNext(); return; }}
+    player.src = src;
+    player.onended = playNext;
+    player.play().catch(err => {{
+      document.getElementById("status").innerText = "Audio notice: " + err.message;
+    }});
+  }}
+  playNext();
+}}
 
 function extractFeatures(landmarks) {{
   const wx = landmarks[0].x, wy = landmarks[0].y, wz = landmarks[0].z;
@@ -197,8 +232,7 @@ async function setupMediaPipe() {{
       if (accepted) {{
         const phrase = PHRASES[accepted] || accepted;
         sentence.push(phrase);
-        window.speechSynthesis.cancel();
-        window.speechSynthesis.speak(new SpeechSynthesisUtterance(phrase));
+        playQueue([phrase]);
       }}
 
       ctx.fillStyle = "rgba(0, 0, 0, 0.75)";
@@ -241,6 +275,8 @@ async function startCam() {{
     document.getElementById("status").innerText = "Still loading AI tracker, wait 1 second and click again...";
     return;
   }}
+  // Unlock HTML5 audio playback on direct user click
+  player.play().catch(() => {{}});
   document.getElementById("status").innerText = "Requesting camera access...";
   try {{
     const stream = await navigator.mediaDevices.getUserMedia({{
@@ -272,10 +308,8 @@ function stopCam() {{
 }}
 
 function speakSentence() {{
-  const text = sentence.join(" ");
-  if (!text) return;
-  window.speechSynthesis.cancel();
-  window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+  if (sentence.length === 0) return;
+  playQueue(sentence);
 }}
 
 function undoLast() {{
