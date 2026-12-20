@@ -18,16 +18,18 @@ def load_model_json():
 
 model_json = load_model_json()
 
+CDN = "https://jsdelivr.net"
+
 html_code = f"""
 <!DOCTYPE html>
 <html>
 <head>
-  <script src="https://jsdelivr.net" crossorigin="anonymous"></script>
-  <script src="https://jsdelivr.net" crossorigin="anonymous"></script>
-  <script src="https://jsdelivr.net" crossorigin="anonymous"></script>
+  <script src="{CDN}/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="{CDN}/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+  <script src="{CDN}/hands/hands.js" crossorigin="anonymous"></script>
   <style>
     body {{ font-family: sans-serif; color: white; background: transparent; text-align: center; margin: 0; }}
-    .video-box {{ position: relative; display: inline-block; width: 100%; max-width: 640px; border-radius: 12px; overflow: hidden; background: #111; }}
+    .video-box {{ position: relative; display: inline-block; width: 100%; max-width: 640px; border-radius: 12px; overflow: hidden; background: #111; border: 1px solid #333; }}
     video {{ display: none; }}
     canvas {{ width: 100%; height: auto; display: block; }}
     .controls {{ margin-top: 12px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }}
@@ -38,7 +40,7 @@ html_code = f"""
     .speak-btn {{ background: #00c853; color: white; }}
     .undo-btn {{ background: #444; color: white; }}
     .clear-btn {{ background: #222; color: white; border: 1px solid #555; }}
-    #status {{ margin-top: 8px; font-size: 14px; color: #aaa; }}
+    #status {{ margin-top: 8px; font-size: 14px; color: #ccc; }}
   </style>
 </head>
 <body>
@@ -149,56 +151,64 @@ const videoEl = document.getElementById("input_video");
 const canvasEl = document.getElementById("output_canvas");
 const ctx = canvasEl.getContext("2d");
 
-const hands = new Hands({{
-  locateFile: (file) => `https://jsdelivr.net{{file}}`
-}});
-hands.setOptions({{
-  maxNumHands: 1,
-  modelComplexity: 1,
-  minDetectionConfidence: 0.6,
-  minTrackingConfidence: 0.6
-}});
+let hands = null;
 
-hands.onResults((results) => {{
-  ctx.save();
-  ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
-  ctx.translate(canvasEl.width, 0);
-  ctx.scale(-1, 1);
-  ctx.drawImage(results.image, 0, 0, canvasEl.width, canvasEl.height);
+function initHands() {{
+  hands = new Hands({{
+    locateFile: (file) => `{CDN}/hands/${{file}}`
+  }});
+  hands.setOptions({{
+    maxNumHands: 1,
+    modelComplexity: 1,
+    minDetectionConfidence: 0.6,
+    minTrackingConfidence: 0.6
+  }});
+  hands.onResults((results) => {{
+    ctx.save();
+    ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+    ctx.translate(canvasEl.width, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(results.image, 0, 0, canvasEl.width, canvasEl.height);
 
-  let detected = null;
-  if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {{
-    const hand = results.multiHandLandmarks[0];
-    drawConnectors(ctx, hand, HAND_CONNECTIONS, {{ color: "#00FF00", lineWidth: 3 }});
-    drawLandmarks(ctx, hand, {{ color: "#FF0000", lineWidth: 1, radius: 4 }});
-    const res = predictSign(extractFeatures(hand));
-    if (res.conf >= CONF_MIN) detected = res.label;
-  }}
-  ctx.restore();
+    let detected = null;
+    if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {{
+      const hand = results.multiHandLandmarks[0];
+      drawConnectors(ctx, hand, HAND_CONNECTIONS, {{ color: "#00FF00", lineWidth: 3 }});
+      drawLandmarks(ctx, hand, {{ color: "#FF0000", lineWidth: 1, radius: 4 }});
+      const res = predictSign(extractFeatures(hand));
+      if (res.conf >= CONF_MIN) detected = res.label;
+    }}
+    ctx.restore();
 
-  const accepted = smoothLabel(detected);
-  if (accepted) {{
-    const phrase = PHRASES[accepted] || accepted;
-    sentence.push(phrase);
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(new SpeechSynthesisUtterance(phrase));
-  }}
+    const accepted = smoothLabel(detected);
+    if (accepted) {{
+      const phrase = PHRASES[accepted] || accepted;
+      sentence.push(phrase);
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(new SpeechSynthesisUtterance(phrase));
+    }}
 
-  ctx.fillStyle = "rgba(0, 0, 0, 0.75)";
-  ctx.fillRect(0, canvasEl.height - 55, canvasEl.width, 55);
-  ctx.fillStyle = "#FFFFFF";
-  ctx.font = "bold 24px sans-serif";
-  ctx.fillText(sentence.join(" ").slice(-42), 15, canvasEl.height - 18);
+    ctx.fillStyle = "rgba(0, 0, 0, 0.75)";
+    ctx.fillRect(0, canvasEl.height - 55, canvasEl.width, 55);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = "bold 24px sans-serif";
+    ctx.fillText(sentence.join(" ").slice(-42), 15, canvasEl.height - 18);
 
-  ctx.fillStyle = "#00FF00";
-  ctx.font = "bold 22px sans-serif";
-  ctx.fillText("seeing: " + (detected || "None"), 15, 35);
-}});
+    ctx.fillStyle = "#00FF00";
+    ctx.font = "bold 22px sans-serif";
+    ctx.fillText("seeing: " + (detected || "None"), 15, 35);
+  }});
+}}
 
 function startCam() {{
   if (cameraStarted) return;
+  if (typeof Hands === "undefined" || typeof Camera === "undefined") {{
+    document.getElementById("status").innerText = "Loading MediaPipe scripts, wait 2 seconds and click Start Camera again...";
+    return;
+  }}
   cameraStarted = true;
   document.getElementById("status").innerText = "Starting webcam...";
+  if (!hands) initHands();
   const camera = new Camera(videoEl, {{
     onFrame: async () => {{
       await hands.send({{ image: videoEl }});
