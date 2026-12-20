@@ -18,15 +18,10 @@ def load_model_json():
 
 model_json = load_model_json()
 
-CDN = "https://jsdelivr.net"
-
 html_code = f"""
 <!DOCTYPE html>
 <html>
 <head>
-  <script src="{CDN}/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
-  <script src="{CDN}/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
-  <script src="{CDN}/hands/hands.js" crossorigin="anonymous"></script>
   <style>
     body {{ font-family: sans-serif; color: white; background: transparent; text-align: center; margin: 0; }}
     .video-box {{ position: relative; display: inline-block; width: 100%; max-width: 640px; border-radius: 12px; overflow: hidden; background: #111; border: 1px solid #333; }}
@@ -45,10 +40,10 @@ html_code = f"""
 </head>
 <body>
   <div class="video-box">
-    <video id="input_video" playsinline></video>
+    <video id="input_video" playsinline autoplay muted></video>
     <canvas id="output_canvas" width="640" height="480"></canvas>
   </div>
-  <div id="status">Click "Start Camera" to begin</div>
+  <div id="status">Loading AI hand tracker...</div>
   <div class="controls">
     <button class="start-btn" onclick="startCam()">Start Camera</button>
     <button class="speak-btn" onclick="speakSentence()">Speak Sentence</button>
@@ -57,6 +52,19 @@ html_code = f"""
   </div>
 
 <script>
+const CDN_BASE = "https://cdn." + "jsdelivr.net/npm/@mediapipe";
+
+function loadScript(src) {{
+  return new Promise((resolve, reject) => {{
+    const s = document.createElement("script");
+    s.src = src;
+    s.crossOrigin = "anonymous";
+    s.onload = resolve;
+    s.onerror = () => reject(new Error("Failed to load " + src));
+    document.head.appendChild(s);
+  }});
+}}
+
 const MODEL = {model_json};
 const K = Math.min(7, MODEL.X.length - 1);
 const CONF_MIN = 0.70;
@@ -74,7 +82,8 @@ const PHRASES = {{
 let sentence = [];
 let hist = [];
 let candidate = null, since = 0, lastAccepted = null;
-let cameraStarted = false;
+let running = false;
+let hands = null;
 
 function extractFeatures(landmarks) {{
   const wx = landmarks[0].x, wy = landmarks[0].y, wz = landmarks[0].z;
@@ -151,77 +160,90 @@ const videoEl = document.getElementById("input_video");
 const canvasEl = document.getElementById("output_canvas");
 const ctx = canvasEl.getContext("2d");
 
-let hands = null;
+async function setupMediaPipe() {{
+  try {{
+    await loadScript(CDN_BASE + "/drawing_utils/drawing_utils.js");
+    await loadScript(CDN_BASE + "/hands/hands.js");
+    hands = new Hands({{
+      locateFile: (file) => CDN_BASE + "/hands/" + file
+    }});
+    hands.setOptions({{
+      maxNumHands: 1,
+      modelComplexity: 1,
+      minDetectionConfidence: 0.6,
+      minTrackingConfidence: 0.6
+    }});
+    hands.onResults((results) => {{
+      ctx.save();
+      ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+      ctx.translate(canvasEl.width, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(results.image, 0, 0, canvasEl.width, canvasEl.height);
 
-function initHands() {{
-  hands = new Hands({{
-    locateFile: (file) => `{CDN}/hands/${{file}}`
-  }});
-  hands.setOptions({{
-    maxNumHands: 1,
-    modelComplexity: 1,
-    minDetectionConfidence: 0.6,
-    minTrackingConfidence: 0.6
-  }});
-  hands.onResults((results) => {{
-    ctx.save();
-    ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
-    ctx.translate(canvasEl.width, 0);
-    ctx.scale(-1, 1);
-    ctx.drawImage(results.image, 0, 0, canvasEl.width, canvasEl.height);
+      let detected = null;
+      if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {{
+        const hand = results.multiHandLandmarks[0];
+        drawConnectors(ctx, hand, HAND_CONNECTIONS, {{ color: "#00FF00", lineWidth: 3 }});
+        drawLandmarks(ctx, hand, {{ color: "#FF0000", lineWidth: 1, radius: 4 }});
+        const res = predictSign(extractFeatures(hand));
+        if (res.conf >= CONF_MIN) detected = res.label;
+      }}
+      ctx.restore();
 
-    let detected = null;
-    if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {{
-      const hand = results.multiHandLandmarks[0];
-      drawConnectors(ctx, hand, HAND_CONNECTIONS, {{ color: "#00FF00", lineWidth: 3 }});
-      drawLandmarks(ctx, hand, {{ color: "#FF0000", lineWidth: 1, radius: 4 }});
-      const res = predictSign(extractFeatures(hand));
-      if (res.conf >= CONF_MIN) detected = res.label;
-    }}
-    ctx.restore();
+      const accepted = smoothLabel(detected);
+      if (accepted) {{
+        const phrase = PHRASES[accepted] || accepted;
+        sentence.push(phrase);
+        window.speechSynthesis.cancel();
+        window.speechSynthesis.speak(new SpeechSynthesisUtterance(phrase));
+      }}
 
-    const accepted = smoothLabel(detected);
-    if (accepted) {{
-      const phrase = PHRASES[accepted] || accepted;
-      sentence.push(phrase);
-      window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(new SpeechSynthesisUtterance(phrase));
-    }}
+      ctx.fillStyle = "rgba(0, 0, 0, 0.75)";
+      ctx.fillRect(0, canvasEl.height - 55, canvasEl.width, 55);
+      ctx.fillStyle = "#FFFFFF";
+      ctx.font = "bold 24px sans-serif";
+      ctx.fillText(sentence.join(" ").slice(-42), 15, canvasEl.height - 18);
 
-    ctx.fillStyle = "rgba(0, 0, 0, 0.75)";
-    ctx.fillRect(0, canvasEl.height - 55, canvasEl.width, 55);
-    ctx.fillStyle = "#FFFFFF";
-    ctx.font = "bold 24px sans-serif";
-    ctx.fillText(sentence.join(" ").slice(-42), 15, canvasEl.height - 18);
-
-    ctx.fillStyle = "#00FF00";
-    ctx.font = "bold 22px sans-serif";
-    ctx.fillText("seeing: " + (detected || "None"), 15, 35);
-  }});
+      ctx.fillStyle = "#00FF00";
+      ctx.font = "bold 22px sans-serif";
+      ctx.fillText("seeing: " + (detected || "None"), 15, 35);
+    }});
+    document.getElementById("status").innerText = "Ready! Click 'Start Camera' to begin";
+  }} catch (e) {{
+    document.getElementById("status").innerText = "Script load error: " + e.message;
+  }}
 }}
 
-function startCam() {{
-  if (cameraStarted) return;
-  if (typeof Hands === "undefined" || typeof Camera === "undefined") {{
-    document.getElementById("status").innerText = "Loading MediaPipe scripts, wait 2 seconds and click Start Camera again...";
+setupMediaPipe();
+
+async function processLoop() {{
+  if (!running) return;
+  if (videoEl.readyState >= 2 && hands) {{
+    await hands.send({{ image: videoEl }});
+  }}
+  requestAnimationFrame(processLoop);
+}}
+
+async function startCam() {{
+  if (running) return;
+  if (!hands) {{
+    document.getElementById("status").innerText = "Still loading AI tracker, wait 1 second and click again...";
     return;
   }}
-  cameraStarted = true;
-  document.getElementById("status").innerText = "Starting webcam...";
-  if (!hands) initHands();
-  const camera = new Camera(videoEl, {{
-    onFrame: async () => {{
-      await hands.send({{ image: videoEl }});
-    }},
-    width: 640,
-    height: 480
-  }});
-  camera.start().then(() => {{
+  document.getElementById("status").innerText = "Requesting camera access...";
+  try {{
+    const stream = await navigator.mediaDevices.getUserMedia({{
+      video: {{ width: 640, height: 480, facingMode: "user" }},
+      audio: false
+    }});
+    videoEl.srcObject = stream;
+    await videoEl.play();
+    running = true;
     document.getElementById("status").innerText = "Live camera active";
-  }}).catch((err) => {{
-    cameraStarted = false;
-    document.getElementById("status").innerText = "Camera error: " + err.message;
-  }});
+    processLoop();
+  }} catch (err) {{
+    document.getElementById("status").innerText = "Camera error: " + err.name + " - " + err.message;
+  }}
 }}
 
 function speakSentence() {{
