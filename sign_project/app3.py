@@ -8,17 +8,32 @@ from gtts import gTTS
 
 st.set_page_config(page_title="Sign Language Translator", layout="centered")
 st.title("Sign Language Translator")
-st.write("Click **Start Camera**, show a trained sign (`HELLO`, `YES`, `NO`, `HELP`, `WATER`, `THANKS`), and hold it steady.")
+st.write("Click **Start Camera**, show a trained sign, and hold it steady.")
 
 MODEL_FILE = "sign_project/model.npz"
 
 PHRASES = {
+    # Greetings & Basics
     "HELLO": "Hello",
+    "BYE": "Goodbye",
     "YES": "Yes",
     "NO": "No",
+    "PLEASE": "Please",
+    "THANKS": "Thank you",
+    "SORRY": "I am sorry",
+    # Urgent & Daily Needs
     "HELP": "I need help",
     "WATER": "I need water",
-    "THANKS": "Thank you",
+    "FOOD": "I am hungry",
+    "PAIN": "I am in pain",
+    "DOCTOR": "Call a doctor",
+    "RESTROOM": "Where is the restroom?",
+    # Responses & Feelings
+    "OK": "I am okay",
+    "GOOD": "Good",
+    "BAD": "Bad",
+    "WAIT": "Please wait",
+    "STOP": "Stop",
 }
 
 @st.cache_data
